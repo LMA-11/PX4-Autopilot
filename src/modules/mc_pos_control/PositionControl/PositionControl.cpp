@@ -48,6 +48,7 @@ const trajectory_setpoint_s PositionControl::empty_trajectory_setpoint = {0, {NA
 
 void PositionControl::setVelocityGains(const Vector3f &P, const Vector3f &I, const Vector3f &D)
 {
+	// 设置速度环 PID 三个方向的比例、积分、微分增益。
 	_gain_vel_p = P;
 	_gain_vel_i = I;
 	_gain_vel_d = D;
@@ -55,6 +56,7 @@ void PositionControl::setVelocityGains(const Vector3f &P, const Vector3f &I, con
 
 void PositionControl::setVelocityLimits(const float vel_horizontal, const float vel_up, const float vel_down)
 {
+	// 设置速度限制：水平最大速度、向上最大速度、向下最大速度。
 	_lim_vel_horizontal = vel_horizontal;
 	_lim_vel_up = vel_up;
 	_lim_vel_down = vel_down;
@@ -271,3 +273,4 @@ void PositionControl::getAttitudeSetpoint(vehicle_attitude_setpoint_s &attitude_
 	ControlMath::thrustToAttitude(_thr_sp, _yaw_sp, attitude_setpoint);
 	attitude_setpoint.yaw_sp_move_rate = _yawspeed_sp;
 }
+
