@@ -80,3 +80,37 @@ parameters:
         max: 16
         default: 1
         reboot_required: true
+      SYS_FAIL_GPS_WRG:
+        description:
+          short: GPS Wrong-failure fix type
+          long: |-
+            GNSS fix type reported by the addressed receiver while a GPS 'wrong'
+            failure injection is active. The reported position is left untouched.
+            The default 2D fix is rejected by the estimator, which requires a 3D
+            fix, and makes the GNSS redundancy check report a lost fix, while the
+            receiver stays eligible for GPS blending. Values above 3D fix report a
+            better solution than the receiver really has.
+        type: enum
+        default: 2
+        values:
+          1: "Fix: None"
+          2: "Fix: 2D"
+          3: "Fix: 3D"
+          5: "Fix: RTK float"
+          6: "Fix: RTK fixed"
+      SYS_FAIL_GPS_JAM:
+        description:
+          short: GPS Wrong-failure jamming state
+          long: |-
+            GNSS jamming state reported by the addressed receiver while a GPS 'wrong'
+            failure injection is active. The reported position is left untouched, so
+            'Detected' simulates a receiver that still delivers a valid fix while
+            reporting interference. Leave at 'Unchanged' to keep the simulated
+            receiver's own jamming state.
+        type: enum
+        default: 0
+        values:
+          0: Unchanged
+          1: OK
+          2: Mitigated
+          3: Detected
