@@ -141,7 +141,11 @@ public:
 
 			uint8_t index = (_tail + i) % SIZE;
 
-			if (_buffer[index].time_us >= timestamp_oldest && _buffer[index].time_us <= timestamp_newest) {
+			// time_us == 0 is the empty-slot sentinel (see entries() and the other pop_* methods).
+			// Without this check an empty slot matches whenever timestamp_oldest == 0, and since the
+			// slot is cleared again below it stays matchable forever -> infinite loop in the caller.
+			if (_buffer[index].time_us != 0 && _buffer[index].time_us >= timestamp_oldest
+			    && _buffer[index].time_us <= timestamp_newest) {
 				*sample = _buffer[index];
 
 				// Now we can set the tail to the item which

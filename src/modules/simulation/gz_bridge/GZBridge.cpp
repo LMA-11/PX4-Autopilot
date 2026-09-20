@@ -348,6 +348,14 @@ void GZBridge::clockCallback(const gz::msgs::Clock &msg)
 
 void GZBridge::opticalFlowCallback(const px4::msgs::OpticalFlow &msg)
 {
+	// Drop invalid reports. A zero time_usec() or integration_time_us() makes
+	// VehicleOpticalFlow compute timestamp_oldest == 0, which used to match the
+	// RingBuffer empty-slot sentinel and lock the module in an endless loop,
+	// starving the whole wq:nav_and_controllers queue (no IMU for EKF2).
+	if (msg.time_usec() == 0 || msg.integration_time_us() == 0) {
+		return;
+	}
+
 	sensor_optical_flow_s report = {};
 
 	report.timestamp = hrt_absolute_time();
