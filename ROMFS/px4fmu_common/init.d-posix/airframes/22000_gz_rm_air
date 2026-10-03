@@ -49,7 +49,15 @@ param set-default SIM_GZ_EC_MAX3 1000
 param set-default SIM_GZ_EC_MAX4 1000
 
 # 注意：本版 PX4 无质量参数（MPC_MASS 已废弃），物理质量在 gz 模型 SDF 里设（rm_air_base 0.200kg）
-param set-default MPC_THR_HOVER 0.40   # 200g/TWR2.5 理论值，需首飞实测修正
+#
+# ---- MPC_THR_HOVER（2026-10-04 改为用户实测值）----
+# 实测：悬停油门 ≈ 0.76（**用户实测**，来源：2026-10-04 用户直接指令）。
+# 旧设 0.40 = “1/TWR = 1/2.5”的理论推算，**已废**。它错在量纲：
+#   那个式子给的是“推力占满值的比例”，而 ESC 指令映射到 **ω**、推力 ∝ **ω²**，
+#   两者不能直接互换（同上 `3.0 无人机电机选型计算手册` §4.4 的“悬停油门≈100%÷TWR”只适用于线性推力标定）。
+# 对照：按 SDF 常数（`motorConstant=1.5e-6`、总质量 0.2320 kg）静态反推是 **≈0.548**，
+#   与实测 0.76 不符 ⇒ **仿真模型的推力常数未经飞行验证**；以实测 0.76 为准。
+param set-default MPC_THR_HOVER 0.76
 param set-default NAV_DLL_ACT 2
 
 # ---- 融合口径：磁力计/GPS 只保留模型声明，不进 EKF ----
@@ -58,3 +66,53 @@ param set-default NAV_DLL_ACT 2
 # SDF 里的 magnetometer_sensor / navsat_sensor 保留不动,只在这里关融合。
 param set-default EKF2_MAG_TYPE 5   # 5 = 不使用磁力计
 param set-default EKF2_GPS_CTRL 0   # 0 = 不使用 GPS
+
+# 关掉 GPS 之后还要告诉 commander"这台机器本来就没有 GPS"。
+# COM_ARM_WO_GPS 的默认值 0 = DenyArming：systemCheck 里那条
+#   "Global position estimate required" 挂在 NavModes::All 上，
+# 结果是任何模式都不许解锁——本次实测就是被它挡住的
+#   (health_report.arming_check_error_flags 的 bit 20 = system,
+#    failsafe_flags.global_position_invalid = True)。
+# 1 = WarningOnly：不再拦解锁，但仍保留"GPS 质量差"的告警——真机室内
+# 本来就没有 GPS，把这个事实留在告警里比彻底静音(2 = Disabled)诚实。
+# 对照：上游 4011_gz_lawnmower 同样用 1。
+param set-default COM_ARM_WO_GPS 1
+
+# ---- 外部视觉：上面关掉 mag/GPS 之后，位置与偏航的唯一来源 ----
+# EKF2_EV_CTRL 的出厂默认值是 0（不使用外部视觉）。只把 mag/GPS 关掉而忘了开它，
+# 结果是 PX4 的 vehicle_visual_odometry 话题上一直有数据、mavlink 也照收不误，
+# 但 EKF2 一个字节都没用：
+#   ekf2_timestamps.visual_odometry_timestamp_rel 恒为 32767 (INVALID)
+#   estimator_status_flags.cs_ev_pos / cs_ev_yaw 恒为 False
+#   commander 报 "Preflight Fail: ekf2 missing data"
+#   ekf2 status 里 attitude: 1, local position: 1 但 global position: 0
+# 位定义: 1=水平位置 2=垂直位置 4=3D速度 8=偏航。
+# 取 11 = 水平+垂直位置+偏航；不取速度位，因为适配器默认不发速度
+# （见 vins_sitl/vins_adapter/vio_vision_position_bridge_direct.py 的 --send-velocity）。
+# 声明 MAV_FRAME_LOCAL_FRD，EKF2 会自行估计 VINS 帧相对真北的常值偏航偏移
+# （v1.16 在 ev_pos_control.cpp 里用 _ev_q_error_filt 旋转，无需磁力计）。
+param set-default EKF2_EV_CTRL 15
+# ↑ 2026-10-01 由 11 改为 **15**（+bit2 = 3D 速度）。
+# 实测（同一套栈，只改这一位 + VIO 侧发速度）：
+#   11 → 横向**只有位置一条观测**，水平速度只能靠差分迟到位置得到 ⇒ 相位滞后 ⇒
+#        飞机真值摆 1.2–1.6 m 而估计只摆 0.23–0.47 m（估计衰减了运动）
+#        ⇒ 真实的 **14.5 s 极限环**（估计与 gz 真值周期一致）
+#   15 → 长 hold max 1.074 → **0.453 m**、趋势 flat、hold@origin FAIL→PASS，
+#        **七项验收判据首次全绿（overall: PASS）**
+# 前提：发送侧必须真的带速度（vins_adapter 加 --send-velocity），
+# 否则这一位只是“允许融合一个不存在的量”。
+
+# ---- 外部视觉延迟补偿（2026-10-01 实测后新增）----
+# 上文声明为 MAV_FRAME_LOCAL_FRD 之后，EKF2 走 ev_pos_control.cpp 那条路，
+# 若 EKF2_EV_DELAY 保持默认 0，则**每一帧都按「刚测到的」入库**，而实测
+# EV 样本年龄恒为 152 ms（vins_sitl/tools/closed_loop_check.py 跑出的
+# estimator_aid_src_ev_pos 时间戳与 IMU 时刻之差）。不入库延迟的后果不是
+# 「慢一点」，而是横向出现 **相位滞后 → 围绕目标点持续振荡**：
+#   2026-10-01 基线 run3（EV_DELAY=0，仅此项不同）：takeoff/goto/return/land
+#   全 PASS，而 hold@origin mean 0.387 / max 0.570、hold@offset mean 0.252 /
+#      max 0.367，且位置轨迹冲到 target+0.37 m 再荡回来。
+# 单位是 **ms**（不是秒！params_external_vision.yaml: unit: ms, 0..300）——
+# 写成 0.152 会被当成 0.152 ms，静默失效。
+# 上限受 EKF2_DELAY_MAX 约束（默认 200 ms），152 < 200 ✅。
+# reboot_required: true ⇒ 改完必须重启 PX4（不是热加载）。
+param set-default EKF2_EV_DELAY 152
