@@ -32,6 +32,8 @@
  ****************************************************************************/
 
 #include "BatterySimulator.hpp"
+#include <cmath>
+#include <cstdlib>
 
 BatterySimulator::BatterySimulator() :
 	ModuleParams(nullptr),
@@ -47,6 +49,25 @@ BatterySimulator::~BatterySimulator()
 
 bool BatterySimulator::init()
 {
+	const char *en = getenv("PX4_SIM_VOLTAGE_THRUST_MODEL");
+	_voltage_model_enabled = (en != nullptr && en[0] == '1');
+
+	if (const char *v = getenv("PX4_SIM_RPACK")) {
+		const float parsed = strtof(v, nullptr);
+
+		if (PX4_ISFINITE(parsed) && parsed >= 0.f && parsed <= 2.f) {
+			_r_pack_ohm = parsed;
+		}
+	}
+
+	if (const char *v = getenv("PX4_SIM_I_HOVER")) {
+		const float parsed = strtof(v, nullptr);
+
+		if (PX4_ISFINITE(parsed) && parsed > 0.f && parsed <= 50.f) {
+			_i_hover_a = parsed;
+		}
+	}
+
 	ScheduleOnInterval(BATTERY_SIMLATOR_SAMPLE_INTERVAL_US);
 	return true;
 }
@@ -98,6 +119,39 @@ void BatterySimulator::Run()
 
 	float ibatt = -1.0f; // no current sensor in simulation
 
+	if (_voltage_model_enabled) {
+		float target_i = _i_idle_a;
+
+		if (_armed) {
+			actuator_motors_s motors{};
+
+			if (_actuator_motors_sub.copy(&motors)) {
+				float sum_u2 = 0.f;
+				int count = 0;
+
+				for (int i = 0; i < actuator_motors_s::NUM_CONTROLS; i++) {
+					if (PX4_ISFINITE(motors.control[i]) && motors.control[i] > 0.f) {
+						const float u = math::constrain(motors.control[i], 0.f, 1.f);
+						sum_u2 += u * u;
+						count++;
+					}
+				}
+
+				if (count > 0) {
+					const float mean_u2 = sum_u2 / static_cast<float>(count);
+					target_i = _i_idle_a + _i_hover_a * (mean_u2 / 0.25f);
+				}
+			}
+
+			_last_ibatt = 0.85f * _last_ibatt + 0.15f * target_i;
+
+		} else {
+			_last_ibatt = _i_idle_a;
+		}
+
+		ibatt = _last_ibatt;
+	}
+
 	_battery_percentage = math::max(_battery_percentage, _param_bat_min_pct.get() / 100.f);
 	float vbatt = math::interpolate(_battery_percentage, 0.f, 1.f, _battery.empty_cell_voltage(),
 					_battery.full_cell_voltage());
@@ -107,6 +161,11 @@ void BatterySimulator::Run()
 	}
 
 	vbatt *= _battery.cell_count();
+
+	if (_voltage_model_enabled && !_force_empty_battery) {
+		const float v_floor = 0.8f * _battery.empty_cell_voltage() * _battery.cell_count();
+		vbatt = math::max(vbatt - ibatt * _r_pack_ohm, v_floor);
+	}
 
 	_battery.setConnected(true);
 	_battery.updateVoltage(vbatt);

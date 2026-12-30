@@ -39,6 +39,8 @@
 #include <gz/transport.hh>
 
 #include <uORB/PublicationMulti.hpp>
+#include <uORB/Subscription.hpp>
+#include <uORB/topics/battery_status.h>
 #include <uORB/topics/esc_status.h>
 
 
@@ -83,5 +85,11 @@ private:
 	gz::transport::Node::Publisher _actuators_pub;
 
 	uORB::Publication<esc_status_s> _esc_status_pub{ORB_ID(esc_status)};
+	uORB::Subscription _battery_status_sub{ORB_ID(battery_status)};
+
+	bool _voltage_model_enabled{false};
+	float _v_ref{10.5f};
+	float _v_pow{0.711f};
+	float _voltage_scale{1.0f};
 
 };

@@ -32,6 +32,8 @@
  ****************************************************************************/
 
 #include "GZMixingInterfaceESC.hpp"
+#include <cmath>
+#include <cstdlib>
 
 bool GZMixingInterfaceESC::init(const std::string &model_name)
 {
@@ -55,6 +57,25 @@ bool GZMixingInterfaceESC::init(const std::string &model_name)
 
 	_esc_status_pub.advertise();
 
+	const char *en = getenv("PX4_SIM_VOLTAGE_THRUST_MODEL");
+	_voltage_model_enabled = (en != nullptr && en[0] == '1');
+
+	if (const char *v = getenv("PX4_SIM_VREF")) {
+		const float parsed = strtof(v, nullptr);
+
+		if (PX4_ISFINITE(parsed) && parsed > 1.f && parsed < 60.f) {
+			_v_ref = parsed;
+		}
+	}
+
+	if (const char *v = getenv("PX4_SIM_VPOW")) {
+		const float parsed = strtof(v, nullptr);
+
+		if (PX4_ISFINITE(parsed) && parsed >= 0.f && parsed <= 2.f) {
+			_v_pow = parsed;
+		}
+	}
+
 	pthread_mutex_init(&_node_mutex, nullptr);
 
 	ScheduleNow();
@@ -76,12 +97,24 @@ bool GZMixingInterfaceESC::updateOutputs(uint16_t outputs[MAX_ACTUATORS], unsign
 		}
 	}
 
+	if (_voltage_model_enabled) {
+		battery_status_s bat{};
+
+		if (_battery_status_sub.update(&bat) && PX4_ISFINITE(bat.voltage_v) && bat.voltage_v > 1.0f) {
+			const float ratio = math::constrain(bat.voltage_v / _v_ref, 0.5f, 1.4f);
+			_voltage_scale = powf(ratio, _v_pow);
+		}
+	}
+
 	if (active_output_count > 0) {
 		gz::msgs::Actuators rotor_velocity_message;
 		rotor_velocity_message.mutable_velocity()->Resize(active_output_count, 0);
 
 		for (unsigned i = 0; i < active_output_count; i++) {
-			rotor_velocity_message.set_velocity(i, outputs[i]);
+			const double vel = (_voltage_model_enabled && outputs[i] > 0)
+					   ? static_cast<double>(outputs[i]) * static_cast<double>(_voltage_scale)
+					   : static_cast<double>(outputs[i]);
+			rotor_velocity_message.set_velocity(i, vel);
 		}
 
 		if (_actuators_pub.Valid()) {
